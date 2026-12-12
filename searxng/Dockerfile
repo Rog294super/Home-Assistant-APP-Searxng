@@ -1,4 +1,4 @@
-FROM valkey/valkey:9.2.0@sha256:1c2b25b09f354c66fe994733acdf12fcfd4bdf6f3bd92b88a93a70378d884056 AS valkey-runtime
+FROM valkey/valkey:9.2.2@sha256:1789cb9924bde095461d6d1f4543deefa5929aaff7808a86f4b8f0f275a60b91 AS valkey-runtime
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
