@@ -1,5 +1,5 @@
 #!/bin/sh
-set -e
+set -eu
 umask 077
 
 # The image ships its own venv with python + PyYAML (SearXNG needs both to
@@ -25,10 +25,10 @@ fi
 
 # Keep the runtime port aligned with the app's web UI and watchdog metadata.
 PORT=18080
-ENABLE_MQTT_DISCOVERY=$("$PYTHON" -c "import json; print(str(bool(json.load(open('$OPTIONS_FILE')).get('enable_mqtt_discovery', True))).lower())")
-ENABLE_STATS_ENTITIES=$("$PYTHON" -c "import json; print(str(bool(json.load(open('$OPTIONS_FILE')).get('enable_stats_entities', True))).lower())")
-ENABLE_METRICS=$("$PYTHON" -c "import json; print(str(bool(json.load(open('$OPTIONS_FILE')).get('enable_metrics', True))).lower())")
-ENABLE_RATE_LIMITER=$("$PYTHON" -c "import json; print(str(bool(json.load(open('$OPTIONS_FILE')).get('enable_rate_limiter', False))).lower())")
+ENABLE_MQTT_DISCOVERY=$("$PYTHON" -I -S -c "import json; print(str(bool(json.load(open('$OPTIONS_FILE')).get('enable_mqtt_discovery', True))).lower())")
+ENABLE_STATS_ENTITIES=$("$PYTHON" -I -S -c "import json; print(str(bool(json.load(open('$OPTIONS_FILE')).get('enable_stats_entities', True))).lower())")
+ENABLE_METRICS=$("$PYTHON" -I -S -c "import json; print(str(bool(json.load(open('$OPTIONS_FILE')).get('enable_metrics', True))).lower())")
+ENABLE_RATE_LIMITER=$("$PYTHON" -I -S -c "import json; print(str(bool(json.load(open('$OPTIONS_FILE')).get('enable_rate_limiter', False))).lower())")
 VALKEY_DATA_DIR="/data/searxng-valkey"
 VALKEY_SOCKET="$VALKEY_DATA_DIR/valkey.sock"
 VALKEY_PID=""
@@ -38,7 +38,7 @@ VALKEY_PID=""
 # instead of regenerating (and invalidating sessions) every boot.
 # ---------------------------------------------------------
 
-if [ -f "$SECRET_FILE" ]; then
+if [ -f "$SECRET_FILE" ] && [ ! -L "$SECRET_FILE" ]; then
     SECRET_KEY=$(cat "$SECRET_FILE")
     if ! printf '%s' "$SECRET_KEY" | grep -Eq '^[0-9a-fA-F]{64}$'; then
         echo "[searxng-app] WARNING: Replacing invalid secret_key file"
@@ -48,6 +48,9 @@ if [ -f "$SECRET_FILE" ]; then
         mv -f "$SECRET_TMP" "$SECRET_FILE"
     fi
 else
+    if [ -L "$SECRET_FILE" ]; then
+        echo "[searxng-app] WARNING: Replacing symlinked secret_key file"
+    fi
     # Hash random bytes to create a fixed-length key without storing raw entropy.
     SECRET_KEY=$(head -c 32 /dev/urandom | sha256sum | cut -d' ' -f1)
     SECRET_TMP="$SECRET_FILE.tmp"
@@ -56,7 +59,7 @@ else
     echo "[searxng-app] Generated and stored a new secret_key"
 fi
 
-if [ -f "$METRICS_SECRET_FILE" ]; then
+if [ -f "$METRICS_SECRET_FILE" ] && [ ! -L "$METRICS_SECRET_FILE" ]; then
     METRICS_SECRET=$(cat "$METRICS_SECRET_FILE")
     if ! printf '%s' "$METRICS_SECRET" | grep -Eq '^[0-9a-fA-F]{64}$'; then
         METRICS_SECRET=$(head -c 32 /dev/urandom | sha256sum | cut -d' ' -f1)
@@ -66,14 +69,16 @@ if [ -f "$METRICS_SECRET_FILE" ]; then
         echo "[searxng-app] Replaced invalid metrics password"
     fi
 else
+    if [ -L "$METRICS_SECRET_FILE" ]; then
+        echo "[searxng-app] WARNING: Replacing symlinked metrics password file"
+    fi
     METRICS_SECRET=$(head -c 32 /dev/urandom | sha256sum | cut -d' ' -f1)
     METRICS_TMP="$METRICS_SECRET_FILE.tmp"
     printf '%s\n' "$METRICS_SECRET" > "$METRICS_TMP"
     mv -f "$METRICS_TMP" "$METRICS_SECRET_FILE"
     echo "[searxng-app] Generated and stored a separate metrics password"
 fi
-chmod 600 "$SECRET_FILE" "$METRICS_SECRET_FILE"
-chown searxng:searxng "$METRICS_SECRET_FILE"
+chmod 600 "$SECRET_FILE"
 
 # Settings generation contains only app options and stays independent from
 # MQTT service credentials, which the monitor retrieves directly.
@@ -106,33 +111,64 @@ if [ ! -x "$GRANIAN" ]; then
     GRANIAN="granian"
 fi
 
-SEARXNG_UID=$( "$PYTHON" -c 'import pwd; print(pwd.getpwnam("searxng").pw_uid)' )
-SEARXNG_GID=$( "$PYTHON" -c 'import pwd; print(pwd.getpwnam("searxng").pw_gid)' )
+SEARXNG_UID=$( "$PYTHON" -I -S -c 'import pwd; print(pwd.getpwnam("searxng").pw_uid)' )
+SEARXNG_GID=$( "$PYTHON" -I -S -c 'import pwd; print(pwd.getpwnam("searxng").pw_gid)' )
 if [ -z "$SEARXNG_UID" ] || [ -z "$SEARXNG_GID" ]; then
     echo "[searxng-app] ERROR: Could not resolve the searxng user"
     exit 1
 fi
 
+# The monitor needs a different credential domain from SearXNG. 65534 is the
+# standard nobody UID/GID in this image and is never used for the web process.
+MONITOR_UID=65534
+MONITOR_GID=65534
+if [ "$MONITOR_UID" = "$SEARXNG_UID" ] || [ "$MONITOR_GID" = "$SEARXNG_GID" ]; then
+    echo "[searxng-app] ERROR: Monitor UID/GID must differ from SearXNG"
+    exit 1
+fi
+chown "$MONITOR_UID:$MONITOR_GID" "$METRICS_SECRET_FILE"
+
 echo "[searxng-app] Starting SearXNG on port $PORT via Granian"
 
+# Start a child process as the dedicated SearXNG UID and remove the Supervisor token.
 run_as_searxng() {
     # Drop supplementary groups, primary group, and uid before execing the server.
-    SUPERVISOR_TOKEN='' "$PYTHON" -c \
+    env -i \
+        PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+        HOME="/tmp" \
+        LANG="C.UTF-8" \
+        SEARXNG_SETTINGS_PATH="$SETTINGS_FILE" \
+        GRANIAN_BLOCKING_THREADS="4" \
+        GRANIAN_WORKERS_KILL_TIMEOUT="30s" \
+        GRANIAN_BLOCKING_THREADS_IDLE_TIMEOUT="5m" \
+        GRANIAN_WEBSOCKETS="false" \
+        GRANIAN_PROCESS_NAME="searxng" \
+        "$PYTHON" -I -S -c \
         'import os, sys; uid=int(sys.argv[1]); gid=int(sys.argv[2]); os.setgroups([gid]); os.setgid(gid); os.setuid(uid); os.execv(sys.argv[3], sys.argv[3:])' \
         "$SEARXNG_UID" "$SEARXNG_GID" \
         "$@"
 }
 
-run_monitor_as_searxng() {
-    SUPERVISOR_TOKEN="$SUPERVISOR_TOKEN" "$PYTHON" -c \
+# Start a child process under a separate monitor UID and provide it with the Supervisor token.
+run_monitor_as_monitor() {
+    env -i \
+        PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+        HOME="/tmp" \
+        LANG="C.UTF-8" \
+        SUPERVISOR_TOKEN="${SUPERVISOR_TOKEN:-}" \
+        OPTIONS_FILE="$MONITOR_OPTIONS_FILE" \
+        SEARXNG_MONITOR_STATE_PATH="$MONITOR_STATE_FILE" \
+        SEARXNG_SETTINGS_PATH="$SETTINGS_FILE" \
+        "$PYTHON" -I -S -c \
         'import os, sys; uid=int(sys.argv[1]); gid=int(sys.argv[2]); os.setgroups([gid]); os.setgid(gid); os.setuid(uid); os.execv(sys.argv[3], sys.argv[3:])' \
-        "$SEARXNG_UID" "$SEARXNG_GID" \
+        "$MONITOR_UID" "$MONITOR_GID" \
         "$@"
 }
 
+# Wait until the private Valkey Unix socket responds to a ping.
 wait_for_valkey() {
     # Probe through the same private socket SearXNG will use; never open TCP.
-    "$PYTHON" -c 'import sys, time, valkey
+    "$PYTHON" -I -c 'import sys, time, valkey
 client = valkey.Valkey.from_url("unix://" + sys.argv[1] + "?db=0", socket_connect_timeout=1, socket_timeout=1)
 for _ in range(30):
     try:
@@ -144,12 +180,13 @@ else:
     raise SystemExit("Valkey did not become ready")' "$VALKEY_SOCKET"
 }
 
+# Create the private Valkey data directory and start the limiter backend.
 start_valkey() {
     # Keep the limiter backend private to the app: the socket lives under the
     # app's own data directory and is never exposed as a host TCP port.
     echo "[searxng-app] Starting private Valkey for the rate limiter"
     mkdir -p "$VALKEY_DATA_DIR"
-    chown -R "$SEARXNG_UID:$SEARXNG_GID" "$VALKEY_DATA_DIR"
+    chown "$SEARXNG_UID:$SEARXNG_GID" "$VALKEY_DATA_DIR"
     chmod 700 "$VALKEY_DATA_DIR"
     run_as_searxng /valkey-server.sh \
         --port 0 \
@@ -194,25 +231,29 @@ MONITOR_PID=""
 if [ "$ENABLE_STATS_ENTITIES" = "true" ] && [ "$ENABLE_METRICS" = "true" ] && \
     [ "$ENABLE_MQTT_DISCOVERY" = "true" ] && \
     { command -v python3 >/dev/null 2>&1 || command -v "$PYTHON" >/dev/null 2>&1; }; then
-    MONITOR_OPTIONS_FILE="/tmp/searxng-monitor-options.json"
-    "$PYTHON" -c \
+    MONITOR_OPTIONS_FILE="/run/searxng-monitor/options.json"
+    mkdir -p /run/searxng-monitor
+    chown "$MONITOR_UID:$MONITOR_GID" /run/searxng-monitor
+    chmod 700 /run/searxng-monitor
+    "$PYTHON" -I -S -c \
         'import sys; sys.path.insert(0, "/"); from monitor import write_monitor_options; write_monitor_options(sys.argv[1], sys.argv[2])' \
         "$OPTIONS_FILE" "$MONITOR_OPTIONS_FILE"
-    chown "$SEARXNG_UID:$SEARXNG_GID" "$MONITOR_OPTIONS_FILE"
+    chown "$MONITOR_UID:$MONITOR_GID" "$MONITOR_OPTIONS_FILE"
     chmod 600 "$MONITOR_OPTIONS_FILE"
     export OPTIONS_FILE="$MONITOR_OPTIONS_FILE"
 
     MONITOR_STATE_DIR="/data/searxng-monitor"
     MONITOR_STATE_FILE="$MONITOR_STATE_DIR/engine-state.json"
     mkdir -p "$MONITOR_STATE_DIR"
-    chown "$SEARXNG_UID:$SEARXNG_GID" "$MONITOR_STATE_DIR"
+    chown "$MONITOR_UID:$MONITOR_GID" "$MONITOR_STATE_DIR"
     chmod 700 "$MONITOR_STATE_DIR"
-    if [ -f /data/searxng_mqtt_engines.json ] && [ ! -e "$MONITOR_STATE_FILE" ]; then
-        mv /data/searxng_mqtt_engines.json "$MONITOR_STATE_FILE"
-    fi
-    if [ -f "$MONITOR_STATE_FILE" ]; then
-        chown "$SEARXNG_UID:$SEARXNG_GID" "$MONITOR_STATE_FILE"
-        chmod 600 "$MONITOR_STATE_FILE"
+    if [ -L /data/searxng_mqtt_engines.json ]; then
+        echo "[searxng-app] WARNING: Ignoring symlinked legacy MQTT engine state"
+    elif [ -f /data/searxng_mqtt_engines.json ] && [ ! -e "$MONITOR_STATE_FILE" ]; then
+        "$PYTHON" -I -S -c \
+            'import sys; sys.path.insert(0, "/"); from monitor import migrate_monitor_state; migrate_monitor_state(sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))' \
+            /data/searxng_mqtt_engines.json "$MONITOR_STATE_FILE" \
+            "$MONITOR_UID" "$MONITOR_GID"
     fi
     export SEARXNG_MONITOR_STATE_PATH="$MONITOR_STATE_FILE"
     
@@ -223,9 +264,11 @@ if [ "$ENABLE_STATS_ENTITIES" = "true" ] && [ "$ENABLE_METRICS" = "true" ] && \
         PYTHON_BIN="python3"
     fi
     
+    # Supervise the monitor child and restart it when it exits unexpectedly.
     supervise_monitor() {
         MONITOR_CHILD_PID=""
         # shellcheck disable=SC2317,SC2329
+        # Handle SIGTERM/SIGINT by stopping and reaping the monitor child first.
         stop_monitor_supervisor() {
             trap - TERM INT
             if [ -n "$MONITOR_CHILD_PID" ]; then
@@ -237,7 +280,7 @@ if [ "$ENABLE_STATS_ENTITIES" = "true" ] && [ "$ENABLE_METRICS" = "true" ] && \
         trap stop_monitor_supervisor TERM INT
 
         while kill -0 "$GRANIAN_PID" 2>/dev/null; do
-            run_monitor_as_searxng "$PYTHON_BIN" /monitor.py &
+            run_monitor_as_monitor "$PYTHON_BIN" /monitor.py &
             MONITOR_CHILD_PID=$!
             if wait "$MONITOR_CHILD_PID"; then
                 MONITOR_STATUS=0
@@ -273,6 +316,7 @@ fi
 # ---------------------------------------------------------
 
 # shellcheck disable=SC2317,SC2329
+# Stop and reap SearXNG, Valkey, and the monitor supervisor during shutdown.
 shutdown() {
     # Stop and reap both children so neither outlives the app container.
     trap - TERM INT
