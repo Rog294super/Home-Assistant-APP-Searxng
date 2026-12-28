@@ -1,5 +1,9 @@
 name: Publish app image
 
+concurrency:
+  group: publish-searxng
+  cancel-in-progress: false
+
 on:
   push:
     branches:
@@ -18,18 +22,24 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
   quality:
     uses: ./.github/workflows/quality.yml
     permissions:
       contents: read
+      packages: read
 
   plan:
     name: Plan publish
     needs: quality
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       version: ${{ steps.version.outputs.version }}
@@ -55,6 +65,14 @@ jobs:
         run: |
           version=$(jq -r . <<< "$VERSION_JSON")
           echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR for image tag check
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" |
+            docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
       - name: Prepare build matrix
         id: matrix
@@ -117,12 +135,12 @@ jobs:
     needs: [quality, plan]
     if: needs.plan.outputs.build == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     permissions:
       contents: read
-      id-token: write
       packages: write
     steps:
       - name: Check out repository
@@ -148,9 +166,9 @@ jobs:
     needs: [quality, plan, build]
     if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
-      id-token: write
       packages: write
     steps:
       - name: Publish manifest
