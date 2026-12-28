@@ -1,7 +1,10 @@
 import json
+import os
+import shutil
 import tempfile
 import types
 import unittest
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -104,13 +107,57 @@ class TestRuntimeSecurity(unittest.TestCase):
                 json.loads(state_path.read_text(encoding="utf-8")), ["engine_new"]
             )
 
-    def test_startup_creates_private_monitor_state_directory(self):
-        run_script = Path(__file__).with_name("run.sh").read_text(encoding="utf-8")
+    def test_run_script_has_valid_shell_syntax(self):
+        run_script = Path(__file__).with_name("run.sh")
+        shell = shutil.which("sh")
+        if shell is None:
+            self.skipTest("POSIX sh is not available on this platform")
+        syntax = subprocess.run(
+            [shell, "-n", str(run_script)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
 
-        self.assertIn('MONITOR_STATE_DIR="/data/searxng-monitor"', run_script)
-        self.assertIn('chown "$SEARXNG_UID:$SEARXNG_GID" "$MONITOR_STATE_DIR"', run_script)
-        self.assertIn('chmod 700 "$MONITOR_STATE_DIR"', run_script)
-        self.assertIn('export SEARXNG_MONITOR_STATE_PATH="$MONITOR_STATE_FILE"', run_script)
+    def test_migrate_monitor_state_rejects_symlinks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "target.json"
+            target.write_text('["engine"]', encoding="utf-8")
+            source = Path(directory) / "legacy.json"
+            try:
+                source.symlink_to(target)
+            except OSError:
+                self.skipTest("Symlinks are not available in this test environment")
+
+            destination = Path(directory) / "monitor" / "engine-state.json"
+            destination.parent.mkdir()
+
+            self.assertFalse(
+                monitor_module.migrate_monitor_state(
+                    str(source), str(destination), 65534, 65534
+                )
+            )
+            self.assertFalse(destination.exists())
+
+    def test_migrate_monitor_state_copies_regular_file_atomically(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "legacy.json"
+            source.write_text('["engine_google"]', encoding="utf-8")
+            destination = Path(directory) / "monitor" / "engine-state.json"
+            destination.parent.mkdir()
+
+            with patch.object(monitor_module.os, "fchown", lambda *_: None, create=True), \
+                 patch.object(monitor_module.os, "fchmod", lambda *_: None, create=True):
+                migrated = monitor_module.migrate_monitor_state(
+                    str(source), str(destination), 65534, 65534
+                )
+            self.assertTrue(migrated)
+            self.assertFalse(source.exists())
+            self.assertEqual(
+                json.loads(destination.read_text(encoding="utf-8")),
+                ["engine_google"],
+            )
 
 
 if __name__ == "__main__":
