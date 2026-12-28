@@ -1,5 +1,5 @@
 name: "SearXNG"
-version: "1.4.1"
+version: "1.4.2"
 image: ghcr.io/rog294super/searxng
 slug: "searxng"
 description: "Privacy-respecting metasearch engine, reachable at your own LAN hostname instead of through HA ingress"
