@@ -1,9 +1,12 @@
 import unittest
 import json
 import io
+import os
 import re
 import tempfile
 import tomllib
+import subprocess
+import sys
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -13,6 +16,35 @@ from generate_settings import generate_settings, write_settings
 
 
 class TestGenerateSettings(unittest.TestCase):
+    def test_generate_settings_subprocess_runs_from_another_working_directory(self):
+        script_path = Path(__file__).with_name("generate_settings.py")
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            options_path = directory_path / "options.json"
+            settings_path = directory_path / "settings.yml"
+            options_path.write_text("{}", encoding="utf-8")
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(script_path),
+                    str(options_path),
+                    str(settings_path),
+                ],
+                cwd=directory,
+                env={
+                    **os.environ,
+                    "SECRET_KEY": "a" * 64,
+                    "METRICS_SECRET": "b" * 64,
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse("ModuleNotFoundError" in result.stderr)
+
     def test_app_config_disables_autocomplete_by_default_and_fixes_port(self):
         config = yaml.safe_load(
             Path(__file__).with_name("config.yaml").read_text(encoding="utf-8")
@@ -128,7 +160,7 @@ class TestGenerateSettings(unittest.TestCase):
         self.assertEqual(contents.count("\nsearch:"), 1)
         self.assertEqual(settings["search"]["formats"], ["html"])
         self.assertEqual(settings["search"]["autocomplete"], "google")
-        self.assertEqual(limiter["botdetection"]["trusted_proxies"], [])
+        self.assertNotIn("botdetection", limiter)
 
     def test_per_category_engines_are_deduplicated(self):
         settings = generate_settings(
@@ -157,7 +189,7 @@ class TestGenerateSettings(unittest.TestCase):
             options_path.write_text(
                 json.dumps({
                     "enable_rate_limiter": True,
-                    "limiter_trusted_proxies": "192.168.1.5, 10.0.0.7/24, 192.168.1.5",
+                    "limiter_trusted_proxies": "192.168.1.5, 10.0.0.0/24, 192.168.1.5",
                 }),
                 encoding="utf-8",
             )
@@ -196,6 +228,31 @@ class TestGenerateSettings(unittest.TestCase):
 
             with self.assertRaisesRegex(ValueError, "prefix length 0"):
                 write_settings(str(options_path), str(settings_path), "secret", "metrics")
+
+    def test_host_bits_in_trusted_proxy_network_are_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            options_path = Path(directory) / "options.json"
+            settings_path = Path(directory) / "settings.yml"
+            options_path.write_text(
+                json.dumps({"limiter_trusted_proxies": "172.30.33.4/24"}),
+                encoding="utf-8",
+            )
+
+            with self.assertRaisesRegex(ValueError, "strict CIDR notation"):
+                write_settings(str(options_path), str(settings_path), "secret", "metrics")
+
+    def test_unknown_engine_names_are_warned(self):
+        output = io.StringIO()
+
+        with redirect_stdout(output):
+            generate_settings(
+                {"disabled_engines_general": "apk_mirror"},
+                "secret",
+                "metrics",
+            )
+
+        self.assertIn("apk_mirror", output.getvalue())
+        self.assertIn("not in SearXNG upstream defaults", output.getvalue())
 
     def test_rate_limiter_uses_internal_valkey_only_when_enabled(self):
         disabled = generate_settings({}, "secret", "metrics")
