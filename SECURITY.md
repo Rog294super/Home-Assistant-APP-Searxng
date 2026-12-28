@@ -19,8 +19,6 @@ Please do not report security vulnerabilities through public GitHub issues, disc
 Instead, report them privately through GitHub's private vulnerability reporting: 
 [Report a vulnerability](https://github.com/Rog294super/Home-Assistant-APP-Searxng/security/advisories/new)
 
-If for any reason you are unable to use GitHub's private vulnerability reporting, you may also reach out to the maintainer by email at rog294super@gmail.com.
-
 When reporting, please include as much of the following as possible:
 
 - A clear description of the vulnerability and its potential impact.
@@ -40,7 +38,7 @@ You will be kept informed throughout the process and credited in the release not
 
 The following are not considered security vulnerabilities in this project:
 
-- Vulnerabilities in upstream or transitive dependencies. These are handled continuously by Renovate and addressed through regular dependency updates.
+- Vulnerabilities in upstream or transitive dependencies. These are handled continuously by Dependabot and addressed through regular dependency updates.
 - Issues in Searxng itself; please report those directly to the [Searxng](https://github.com/searxng/searxng/security) project.
 - Issues in Home Assistant, its Supervisor, or the operating system the app runs on; please report those to the [Home Assistant](https://github.com/home-assistant/core/security/policy) project.
 - Issues only reproducible on app versions older than the latest release.
