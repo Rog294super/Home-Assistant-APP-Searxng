@@ -2,6 +2,40 @@
 
 All notable changes to this Home Assistant SearXNG App are documented here.
 
+## 1.4.2
+
+### Fixed
+- Run the MQTT entity monitor under UID/GID 65534, separate from the SearXNG
+  web process.
+- Migrate the legacy MQTT engine cache without following symlinks and without
+  later `chown` or `chmod` operations inside the monitor-owned state directory.
+- Protect the SearXNG virtual environment from modification by the web process
+  and execute root Python helpers with isolated mode or a restricted
+  environment where required.
+- Restore settings generation compatibility by removing isolated mode from the
+  settings helper and explicitly retaining the script directory in `sys.path`.
+- Remove the recursive `chown` on the private Valkey data directory and use a
+  dedicated `/run/searxng-monitor/` location for monitor options.
+- Normalize and document line endings for shell, Python, YAML and Docker files.
+
+### Changed
+- Update searxng/searxng image from 2026-11-23 to 2026-12-12 @[Rog294super](https://github.com/Rog294super)
+- Update searxng/searxng image from 2026-12-12 to 2026-12-26 @[Rog294super](https://github.com/Rog294super)
+- Update valkey/valkey from 9.2.0 to 9.2.2 @[Dependabot](https://github.com/apps/dependabot) ([#13](https://github.com/Rog294super/Home-Assistant-APP-Searxng/pull/13)).
+- Bump valkey/valkey from sha256:1789cb9 to sha256:4f4df43 @[Dependabot](https://github.com/apps/dependabot)
+- Update pyyaml from 6.0.4 to 6.0.5 @[Dependabot](https://github.com/apps/dependabot) ([#15](https://github.com/Rog294super/Home-Assistant-APP-Searxng/pull/15))
+- Validate trusted proxy CIDR values strictly and preserve SearXNG limiter
+  defaults when no trusted proxies are configured. Existing host bits in
+  CIDR values such as `10.0.0.7/24` are now rejected instead of silently
+  normalized; use `10.0.0.0/24` or `/32` for a single proxy.
+- Warn about known non-upstream engine names and correct the English and Dutch
+  UI labels and engine lists.
+- Add workflow concurrency and timeout limits for publish jobs.
+- Scan amd64 image dependencies with `pip-audit`, remove unnecessary publish
+  OIDC permissions, and record the CI and image Python versions.
+- Add licensing information for this MIT project and the AGPL-3.0-only
+  SearXNG component.
+
 ## 1.4.1
 
 ### Fixed
